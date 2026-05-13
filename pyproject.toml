@@ -1,7 +1,7 @@
 [project]
-name = "studio"
+name = "DutchHousingScraper"
 version = "0.1.0"
-description = "Add your description here"
+description = "A powerful, multi-platform scraper to find apartments, studios, and student rooms in the Netherlands."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
