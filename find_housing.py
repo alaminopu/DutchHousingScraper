@@ -4,6 +4,7 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 from playwright_stealth import Stealth
 import urllib.parse
+import csv
 
 def parse_month(available_date, target_month):
     if not target_month or target_month.lower() == 'all':
@@ -28,11 +29,10 @@ def parse_month(available_date, target_month):
         
     return False
 
-def scrape_pararius_like(page, base_url, city, min_price, max_price, property_type, target_month, source_name):
-    # Both Pararius and Huurwoningen use similar paths
+def scrape_pararius_like(page, base_url, city, min_price, max_price, property_type, target_month, source_name, use_path_price=True):
     url = f"{base_url}/{property_type}/{city.lower()}"
     
-    if min_price is not None or max_price is not None:
+    if use_path_price and (min_price is not None or max_price is not None):
         min_p = min_price if min_price is not None else "0"
         max_p = max_price if max_price is not None else "700"
         url += f"/{min_p}-{max_p}"
@@ -66,6 +66,27 @@ def scrape_pararius_like(page, base_url, city, min_price, max_price, property_ty
             
             price_elem = item.select_one('.listing-search-item__price, .listing-price')
             price = price_elem.text.strip() if price_elem else "N/A"
+            
+            # Manually filter price if we didn't use path-based pricing
+            if not use_path_price:
+                parsed_price = None
+                try:
+                    num_str = ''.join(c for c in price if c.isdigit() or c in '.,')
+                    if ',' in num_str and '.' not in num_str:
+                        num_str = num_str.replace(',', '.')
+                    elif '.' in num_str and ',' not in num_str:
+                        pass
+                    elif '.' in num_str and ',' in num_str:
+                        num_str = num_str.replace('.', '').replace(',', '.')
+                    parsed_price = float(num_str) if num_str else None
+                except Exception:
+                    pass
+                    
+                if parsed_price is not None:
+                    if min_price is not None and parsed_price < min_price:
+                        continue
+                    if max_price is not None and parsed_price > max_price:
+                        continue
             
             location_elem = item.select_one('.listing-search-item__sub-title, .listing-location')
             location = location_elem.text.strip() if location_elem else "N/A"
@@ -219,7 +240,7 @@ def scrape_huurwoningen(page, city, min_price, max_price, property_type, target_
     elif hw_type == 'studios': hw_type = 'studio/huren'
     elif hw_type == 'rooms': hw_type = 'kamer/huren'
     
-    yield from scrape_pararius_like(page, "https://www.huurwoningen.nl", city, min_price, max_price, hw_type, target_month, "Huurwoningen")
+    yield from scrape_pararius_like(page, "https://www.huurwoningen.nl", city, min_price, max_price, hw_type, target_month, "Huurwoningen", use_path_price=False)
 
 def scrape_funda(page, city, min_price, max_price, property_type, target_month):
     url = f"https://www.funda.nl/zoeken/huur/?selected_area=%5B%22{city.lower()}%22%5D"
@@ -233,7 +254,7 @@ def scrape_funda(page, city, min_price, max_price, property_type, target_month):
         page.goto(url, wait_until="domcontentloaded")
         print("[Funda] Waiting for listings to load or CAPTCHA...")
         try:
-            page.wait_for_selector('[data-test-id="search-result-item"]', timeout=30000)
+            page.wait_for_selector('[data-test-id="search-result-item"]', timeout=45000)
         except Exception:
             print("[Funda] Could not find listings. Possible CAPTCHA or no results.")
             
@@ -292,7 +313,7 @@ def find_housing(sources, city, min_price, max_price, property_type, target_mont
         property_type = 'studios'
         
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False) 
+        browser = p.chromium.launch(headless=True) 
         context = browser.new_context(
             user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             viewport={'width': 1280, 'height': 800}
@@ -322,6 +343,7 @@ if __name__ == "__main__":
     parser.add_argument("--type", type=str, default="apartments", choices=['apartments', 'studios', 'rooms'], help="Type of housing")
     parser.add_argument("--month", type=str, default="august", help="Availability month (e.g. August, September)")
     parser.add_argument("--source", type=str, default="all", choices=['pararius', 'huurwoningen', 'kamernet', 'funda', 'all'], help="Housing platform to scrape")
+    parser.add_argument("--csv", type=str, default=None, help="Optional CSV filename to save the results to (e.g. results.csv)")
     
     args = parser.parse_args()
     
@@ -331,8 +353,11 @@ if __name__ == "__main__":
     print("-" * 50)
     
     count = 0
+    all_results = []
+    
     for lst in find_housing(sources, args.city, args.min, args.max, args.type, args.month):
         count += 1
+        all_results.append(lst)
         print(f"\n✅ {count}. [{lst['source']}] {lst['title']}")
         print(f"   Price: {lst['price']}")
         print(f"   Location: {lst['location']}")
@@ -343,3 +368,12 @@ if __name__ == "__main__":
         print("-" * 50)
         
     print(f"\n--- TOTAL MATCHES FOUND: {count} ---")
+    
+    if args.csv and all_results:
+        with open(args.csv, mode='w', newline='', encoding='utf-8') as f:
+            fieldnames = ['source', 'title', 'price', 'location', 'features', 'available_date', 'link']
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in all_results:
+                writer.writerow(row)
+        print(f"✅ Results successfully saved to {args.csv}")
